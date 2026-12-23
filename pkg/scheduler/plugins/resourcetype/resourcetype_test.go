@@ -23,6 +23,7 @@ import (
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/plugins/scores"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/test_utils/nodes_fake"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/test_utils/resources_fake"
+	"github.com/kai-scheduler/api/utilities/resources"
 )
 
 func TestResourceTypePlugin(t *testing.T) {
@@ -118,7 +119,7 @@ func createFakeTask(taskName string, gpu float64, cpu float64) *pod_info.PodInfo
 
 func createFakeTaskWithDRA(taskName string, draGpuCount int64) *pod_info.PodInfo {
 	gpuReq := resource_info.NewGpuResourceRequirement()
-	gpuReq.SetDraGpus(map[string]int64{"nvidia.com/gpu": draGpuCount})
+	gpuReq.SetDraGpus(map[string]resources.DRAGPUs{"nvidia.com/gpu": {Devices: draGpuCount}})
 	return &pod_info.PodInfo{
 		Name:           taskName,
 		GpuRequirement: *gpuReq,

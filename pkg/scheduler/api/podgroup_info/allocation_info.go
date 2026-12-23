@@ -189,13 +189,10 @@ func GetTasksToAllocateRequestedGPUs(
 		tasksTotalRequestedGPUs += task.GpuRequirement.GPUs()
 		tasksTotalRequestedGpuMemory += task.GpuRequirement.GpuMemory()
 
-		for _, draGpuCount := range task.GpuRequirement.DraGpuCounts() {
-			tasksTotalRequestedGPUs += float64(draGpuCount)
-			// Currently, we do not support DRA gpu memory requests.
-			// DRA gpu requests that have memory constraints (e.g. 2 gpus, each with at least 32GB) are supported by adding the device count (e.g. 2) to the total requested GPUs.
-			// This is calculated in the same way that whole gpus are added to the total requested GPUs.
-			tasksTotalRequestedGpuMemory += 0
-		}
+		// DRA GPU requests that have memory constraints (e.g. 2 gpus, each with at least 32GB) add their device
+		// count (e.g. 2), like whole GPUs. Requests for part of a device's memory add their share of the device.
+		// Neither adds to the requested GPU memory.
+		tasksTotalRequestedGPUs += task.GpuRequirement.GetDraGpusQuota()
 
 		for migResource, quant := range task.GpuRequirement.MigResources() {
 			gpuPortion, mem, err := resources.ExtractGpuAndMemoryFromMigResourceName(migResource.String())

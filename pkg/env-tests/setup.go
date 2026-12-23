@@ -45,7 +45,7 @@ func SetupEnvTest(crdDirectoryPaths []string) (*rest.Config, client.Client, *env
 		}
 	}
 
-	testEnv.ControlPlane.GetAPIServer().Configure().Append("feature-gates", "DynamicResourceAllocation=true")
+	testEnv.ControlPlane.GetAPIServer().Configure().Append("feature-gates", "DynamicResourceAllocation=true,DRAConsumableCapacity=true")
 	testEnv.ControlPlane.GetAPIServer().Configure().Append("runtime-config", "api/all=true")
 
 	var err error

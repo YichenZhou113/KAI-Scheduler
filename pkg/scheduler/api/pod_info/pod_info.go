@@ -114,7 +114,7 @@ type PodInfo struct {
 	// draGpusByNode holds, for nodes where it differs from GpuRequirement, the DRA GPU devices per
 	// device class that the pod gets when placed on that node: an "All" request gets every matching
 	// device there. The dynamicresources plugin records it when it checks the pod against a node.
-	draGpusByNode map[string]map[string]int64
+	draGpusByNode map[string]map[string]resources.DRAGPUs
 
 	BindRequest *bindrequest_info.BindRequestInfo
 
@@ -134,8 +134,11 @@ type PodInfo struct {
 }
 
 type TaskInfoOptions struct {
-	BindRequest               *bindrequest_info.BindRequestInfo
-	DraPodClaims              []*resourceapi.ResourceClaim
+	BindRequest  *bindrequest_info.BindRequestInfo
+	DraPodClaims []*resourceapi.ResourceClaim
+	// GPUDeviceCapacities tells how much of a GPU a DRA claim for part of a device takes. Without it,
+	// such claims count as whole GPUs.
+	GPUDeviceCapacities       *resources.GPUDeviceCapacities
 	StuckInReleasingThreshold time.Duration
 }
 
@@ -236,7 +239,7 @@ func NewTaskInfo(pod *v1.Pod, vectorMap *resource_info.ResourceVectorMap, opts .
 		ownedStorageClaims:             map[storageclaim_info.Key]*storageclaim_info.StorageClaimInfo{},
 	}
 
-	podInfo.updatePodAdditionalFields(options.BindRequest, options.DraPodClaims...)
+	podInfo.updatePodAdditionalFields(options.BindRequest, options.GPUDeviceCapacities, options.DraPodClaims...)
 
 	return podInfo
 }
@@ -333,24 +336,24 @@ func (pi *PodInfo) Clone() *PodInfo {
 
 // SetDraGpusOnNode records the DRA GPU devices per device class that the pod gets when placed on
 // nodeName. A nil draGpus clears the record, so the counts in GpuRequirement apply on that node.
-func (pi *PodInfo) SetDraGpusOnNode(nodeName string, draGpus map[string]int64) {
+func (pi *PodInfo) SetDraGpusOnNode(nodeName string, draGpus map[string]resources.DRAGPUs) {
 	if draGpus == nil {
 		delete(pi.draGpusByNode, nodeName)
 		return
 	}
 	if pi.draGpusByNode == nil {
-		pi.draGpusByNode = map[string]map[string]int64{}
+		pi.draGpusByNode = map[string]map[string]resources.DRAGPUs{}
 	}
 	pi.draGpusByNode[nodeName] = draGpus
 }
 
 // DraGpusOnNode returns the DRA GPU devices per device class that the pod gets when placed on
 // nodeName: the counts recorded by SetDraGpusOnNode, or else the counts in GpuRequirement.
-func (pi *PodInfo) DraGpusOnNode(nodeName string) map[string]int64 {
+func (pi *PodInfo) DraGpusOnNode(nodeName string) map[string]resources.DRAGPUs {
 	if draGpus, found := pi.draGpusByNode[nodeName]; found {
 		return draGpus
 	}
-	return pi.GpuRequirement.DraGpuCounts()
+	return pi.GpuRequirement.DraGpus()
 }
 
 func (pi *PodInfo) SetFractionalGpuGroups(fractionalGpuGroups []schedulingv1alpha2.FractionalGpuGroup) {
@@ -455,7 +458,7 @@ func (pi *PodInfo) RequiresGPUNode() bool {
 }
 
 func (pi *PodInfo) requiresGPUCapacity() bool {
-	return pi.GpuRequirement.GPUs() > 0 || pi.GpuRequirement.GetDraGpusCount() > 0 ||
+	return pi.GpuRequirement.GPUs() > 0 || pi.GpuRequirement.GetDraGpusQuota() > 0 ||
 		pi.IsGpuMemoryRequest() || pi.IsMigProfileRequest()
 }
 
@@ -582,7 +585,8 @@ func (pi *PodInfo) claimsWithKnownAllocations(draPodClaims []*resourceapi.Resour
 	return claims
 }
 
-func (pi *PodInfo) updatePodAdditionalFields(bindRequest *bindrequest_info.BindRequestInfo, draPodClaims ...*resourceapi.ResourceClaim) {
+func (pi *PodInfo) updatePodAdditionalFields(bindRequest *bindrequest_info.BindRequestInfo,
+	gpuDeviceCapacities *resources.GPUDeviceCapacities, draPodClaims ...*resourceapi.ResourceClaim) {
 	if bindRequest != nil && len(bindRequest.BindRequest.Spec.SelectedFractionalGpuGroupsOrDefault()) > 0 {
 		pi.SetFractionalGpuGroups(bindRequest.BindRequest.Spec.SelectedFractionalGpuGroupsOrDefault())
 	} else {
@@ -626,7 +630,7 @@ func (pi *PodInfo) updatePodAdditionalFields(bindRequest *bindrequest_info.BindR
 
 	pi.HasDRAGPUClaim = slices.ContainsFunc(draPodClaims, resources.IsGpuResourceClaim)
 	if len(draPodClaims) > 0 {
-		draGpus := resources.ExtractDRAGPUResourcesFromClaims(pi.claimsWithKnownAllocations(draPodClaims))
+		draGpus := resources.ExtractDRAGPUsFromClaims(pi.claimsWithKnownAllocations(draPodClaims), gpuDeviceCapacities)
 		pi.GpuRequirement.SetDraGpus(draGpus)
 	}
 
@@ -657,7 +661,7 @@ func (pi *PodInfo) updateLegacyMigResourceRequestFromAnnotations() {
 
 // rebuildResReqVector rebuilds ResReqVector from the current vector base resources and GpuRequirement.
 func (pi *PodInfo) rebuildResReqVector() {
-	pi.ResReqVector.Set(resource_info.GPUIndex, pi.GpuRequirement.GPUs()+float64(pi.GpuRequirement.GetDraGpusCount()))
+	pi.ResReqVector.Set(resource_info.GPUIndex, pi.GpuRequirement.GPUs()+pi.GpuRequirement.GetDraGpusQuota())
 	for migName, migCount := range pi.GpuRequirement.MigResources() {
 		if idx := pi.VectorMap.GetIndex(migName); idx >= 0 {
 			pi.ResReqVector.Set(idx, float64(migCount))
@@ -683,6 +687,9 @@ func (o *TaskInfoOptions) ApplyToList(inputOptions TaskInfoOptions) {
 	}
 	if len(inputOptions.DraPodClaims) > 0 {
 		o.DraPodClaims = inputOptions.DraPodClaims
+	}
+	if inputOptions.GPUDeviceCapacities != nil {
+		o.GPUDeviceCapacities = inputOptions.GPUDeviceCapacities
 	}
 	if inputOptions.StuckInReleasingThreshold > 0 {
 		o.StuckInReleasingThreshold = inputOptions.StuckInReleasingThreshold

@@ -232,7 +232,7 @@ func (r *ResourceRequirements) ToVector(indexMap *ResourceVectorMap) ResourceVec
 
 	vec.Set(CPUIndex, r.milliCpu)
 	vec.Set(MemoryIndex, r.memory)
-	vec.Set(GPUIndex, r.GPUs()+float64(r.GetDraGpusCount()))
+	vec.Set(GPUIndex, r.GPUs()+r.GetDraGpusQuota())
 
 	for name, val := range r.scalarResources {
 		if idx := indexMap.GetIndex(name); idx >= 0 {

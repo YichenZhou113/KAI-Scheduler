@@ -12,9 +12,9 @@ import (
 	"golang.org/x/exp/maps"
 	v1 "k8s.io/api/core/v1"
 
-	commonmath "github.com/kai-scheduler/KAI-scheduler/pkg/common/math"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/common_info/resources"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/log"
+	draresources "github.com/kai-scheduler/api/utilities/resources"
 )
 
 const (
@@ -28,7 +28,7 @@ type GpuResourceRequirement struct {
 	count        int64
 	portion      float64
 	gpuMemory    int64
-	draGpuCounts map[string]int64
+	draGpus      map[string]draresources.DRAGPUs
 	migResources map[v1.ResourceName]int64
 }
 
@@ -37,7 +37,7 @@ func NewGpuResourceRequirement() *GpuResourceRequirement {
 		count:        0,
 		portion:      0,
 		gpuMemory:    0,
-		draGpuCounts: make(map[string]int64),
+		draGpus:      make(map[string]draresources.DRAGPUs),
 		migResources: make(map[v1.ResourceName]int64),
 	}
 }
@@ -47,7 +47,7 @@ func NewGpuResourceRequirementWithGpus(gpus float64, gpuMemory int64) *GpuResour
 		count:        0,
 		portion:      gpus,
 		gpuMemory:    gpuMemory,
-		draGpuCounts: make(map[string]int64),
+		draGpus:      make(map[string]draresources.DRAGPUs),
 		migResources: make(map[v1.ResourceName]int64),
 	}
 	if gpus >= wholeGpuPortion {
@@ -64,7 +64,7 @@ func NewGpuResourceRequirementWithMultiFraction(count int64, portion float64, gp
 		count:        count,
 		portion:      portion,
 		gpuMemory:    gpuMemory,
-		draGpuCounts: make(map[string]int64),
+		draGpus:      make(map[string]draresources.DRAGPUs),
 		migResources: make(map[v1.ResourceName]int64),
 	}
 	return gResource
@@ -75,24 +75,23 @@ func NewGpuResourceRequirementWithMig(migResources map[v1.ResourceName]int64) *G
 		count:        0,
 		portion:      0,
 		gpuMemory:    0,
-		draGpuCounts: make(map[string]int64),
+		draGpus:      make(map[string]draresources.DRAGPUs),
 		migResources: migResources,
 	}
 }
 
-func (g *GpuResourceRequirement) SetDraGpus(draGpus map[string]int64) {
-	g.draGpuCounts = make(map[string]int64, len(draGpus))
-	for deviceClassName, count := range draGpus {
-		g.draGpuCounts[deviceClassName] += count
-	}
+// SetDraGpus sets the GPUs requested through DRA claims, by device class.
+func (g *GpuResourceRequirement) SetDraGpus(draGpus map[string]draresources.DRAGPUs) {
+	g.draGpus = make(map[string]draresources.DRAGPUs, len(draGpus))
+	maps.Copy(g.draGpus, draGpus)
 }
 
 func (g *GpuResourceRequirement) IsEmpty() bool {
 	if getExtendedResourceGpus(g.portion, g.count) > minGPUs {
 		return false
 	}
-	for _, rQuant := range g.draGpuCounts {
-		if rQuant > 0 {
+	for _, draGpus := range g.draGpus {
+		if draGpus.GPUs() > 0 {
 			return false
 		}
 	}
@@ -109,7 +108,7 @@ func (g *GpuResourceRequirement) Clone() *GpuResourceRequirement {
 		count:        g.count,
 		portion:      g.portion,
 		gpuMemory:    g.gpuMemory,
-		draGpuCounts: maps.Clone(g.draGpuCounts),
+		draGpus:      maps.Clone(g.draGpus),
 		migResources: maps.Clone(g.migResources),
 	}
 }
@@ -132,8 +131,8 @@ func (g *GpuResourceRequirement) Add(gg *GpuResourceRequirement) error {
 		}
 		g.count += gg.count
 	}
-	for name, ggQuant := range gg.draGpuCounts {
-		g.draGpuCounts[name] = commonmath.SaturatingAdd(g.draGpuCounts[name], ggQuant)
+	for name, ggDraGpus := range gg.draGpus {
+		g.draGpus[name] = g.draGpus[name].Add(ggDraGpus)
 	}
 	for name, ggQuant := range gg.migResources {
 		g.migResources[name] += ggQuant
@@ -149,9 +148,9 @@ func (g *GpuResourceRequirement) SetMaxResource(gg *GpuResourceRequirement) erro
 		g.count = gg.count
 		g.portion = gg.portion
 	}
-	for name, ggQuant := range gg.draGpuCounts {
-		if gQuant, found := g.draGpuCounts[name]; !found || ggQuant > gQuant {
-			g.draGpuCounts[name] = ggQuant
+	for name, ggDraGpus := range gg.draGpus {
+		if gDraGpus, found := g.draGpus[name]; !found || ggDraGpus.GPUs() > gDraGpus.GPUs() {
+			g.draGpus[name] = ggDraGpus
 		}
 	}
 	for name, ggQuant := range gg.migResources {
@@ -191,22 +190,30 @@ func (g *GpuResourceRequirement) GetGpusQuota() float64 {
 
 		totalGpusQuota += float64(gpuPortion) * float64(quant)
 	}
-	totalGpusQuota += float64(g.GetDraGpusCount())
+	totalGpusQuota += g.GetDraGpusQuota()
 	totalGpusQuota += getExtendedResourceGpus(g.portion, g.count)
 
 	return totalGpusQuota
 }
 
-func (g *GpuResourceRequirement) DraGpuCounts() map[string]int64 {
-	return g.draGpuCounts
+// DraGpus returns the GPUs requested through DRA claims, by device class.
+func (g *GpuResourceRequirement) DraGpus() map[string]draresources.DRAGPUs {
+	return g.draGpus
 }
 
-func (g *GpuResourceRequirement) GetDraGpusCount() int64 {
-	count := int64(0)
-	for _, singleClaimCount := range g.draGpuCounts {
-		count = commonmath.SaturatingAdd(count, singleClaimCount)
+// TotalDraGpus returns the GPUs requested through DRA claims, summed over the device classes.
+func (g *GpuResourceRequirement) TotalDraGpus() draresources.DRAGPUs {
+	total := draresources.DRAGPUs{}
+	for _, draGpus := range g.draGpus {
+		total = total.Add(draGpus)
 	}
-	return count
+	return total
+}
+
+// GetDraGpusQuota returns the number of GPUs requested through DRA claims. A claim for part of a
+// device's capacity counts as its share of the device.
+func (g *GpuResourceRequirement) GetDraGpusQuota() float64 {
+	return g.TotalDraGpus().GPUs()
 }
 
 func (g *GpuResourceRequirement) MigResources() map[v1.ResourceName]int64 {
@@ -255,8 +262,8 @@ func (g *GpuResourceRequirement) GpusAsString() string {
 	if g.IsFractionalRequest() && g.GetNumOfGpuDevices() > 1 {
 		requestedGpuString = fmt.Sprintf("%d X %s", g.GetNumOfGpuDevices(),
 			strconv.FormatFloat(g.GpuFractionalPortion(), 'g', 3, 64))
-	} else if len(g.draGpuCounts) > 0 {
-		requestedGpuString = strconv.FormatFloat(float64(g.GetDraGpusCount()), 'g', 3, 64) + " as DRA gpu claims "
+	} else if len(g.draGpus) > 0 {
+		requestedGpuString = strconv.FormatFloat(g.GetDraGpusQuota(), 'g', 3, 64) + " as DRA gpu claims "
 	} else {
 		requestedGpuString = strconv.FormatFloat(g.GPUs(), 'g', 3, 64)
 	}

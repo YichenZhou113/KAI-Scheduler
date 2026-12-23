@@ -657,7 +657,7 @@ func TestPodInfo_updatePodAdditionalFields(t *testing.T) {
 				GpuRequirement: *resource_info.NewGpuResourceRequirement(),
 				VectorMap:      vectorMap,
 			}
-			pi.updatePodAdditionalFields(tt.fields.bindingRequest)
+			pi.updatePodAdditionalFields(tt.fields.bindingRequest, nil)
 
 			if !reflect.DeepEqual(pi.GpuRequirement, tt.expected.GpuRequirement) {
 				t.Errorf("case (%s) failed: GpuRequirement \n expected %v, \n got: %v \n",
@@ -741,7 +741,7 @@ func TestGetPodStorageClaims(t *testing.T) {
 
 func TestRequiresGPUCapacity_DRA(t *testing.T) {
 	gpuReq := resource_info.NewGpuResourceRequirement()
-	gpuReq.SetDraGpus(map[string]int64{"nvidia.com/gpu": 2})
+	gpuReq.SetDraGpus(map[string]resources.DRAGPUs{"nvidia.com/gpu": {Devices: 2}})
 	pi := &PodInfo{
 		Name:           "dra-pod",
 		GpuRequirement: *gpuReq,

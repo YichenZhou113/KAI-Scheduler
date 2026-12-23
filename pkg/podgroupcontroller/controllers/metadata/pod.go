@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	v1 "k8s.io/api/core/v1"
-	resourceapi "k8s.io/api/resource/v1"
 	resourcehelpers "k8s.io/component-helpers/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -42,9 +41,15 @@ func GetPodMetadata(
 		return nil, err
 	}
 
+	gpuDeviceCapacities, err := commonresources.FetchGPUDeviceCapacities(ctx, draClaims, kubeClient, draAPIVersion)
+	if err != nil {
+		return nil, err
+	}
+	draGPUs := commonresources.DRAGPUResourceList(draClaims, gpuDeviceCapacities)
+
 	requestedResources := v1.ResourceList{}
 	if isActivePod(pod) {
-		requestedResources, err = calculateRequestedResources(ctx, pod, kubeClient, draClaims)
+		requestedResources, err = calculateRequestedResources(pod, draGPUs)
 		if err != nil {
 			return nil, err
 		}
@@ -52,7 +57,7 @@ func GetPodMetadata(
 
 	allocatedResources := v1.ResourceList{}
 	if commonpod.IsAllocated(pod) {
-		allocatedResources, err = calculatedAllocatedResources(ctx, pod, kubeClient, draClaims)
+		allocatedResources, err = calculatedAllocatedResources(ctx, pod, kubeClient, draGPUs)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +78,7 @@ func isTerminalPod(pod *v1.Pod) bool {
 }
 
 func calculatedAllocatedResources(
-	ctx context.Context, pod *v1.Pod, kubeClient client.Client, draClaims []*resourceapi.ResourceClaim,
+	ctx context.Context, pod *v1.Pod, kubeClient client.Client, draGPUs v1.ResourceList,
 ) (v1.ResourceList, error) {
 	// Same aggregation the scheduler charges internally (KEP-753 sidecar formula,
 	// KEP-1287 effective requests, KEP-2837 pod-level resources), keeping queue
@@ -92,15 +97,12 @@ func calculatedAllocatedResources(
 	}
 	allocatedResources = resources.SumResources(allocatedResources, gpuSharingReceivedResources)
 
-	draGPUAllocated := commonresources.DRAGPUResourceListFromClaims(draClaims)
-	allocatedResources = resources.SumResources(allocatedResources, draGPUAllocated)
+	allocatedResources = resources.SumResources(allocatedResources, draGPUs)
 
 	return allocatedResources, nil
 }
 
-func calculateRequestedResources(
-	ctx context.Context, pod *v1.Pod, kubeClient client.Client, draClaims []*resourceapi.ResourceClaim,
-) (v1.ResourceList, error) {
+func calculateRequestedResources(pod *v1.Pod, draGPUs v1.ResourceList) (v1.ResourceList, error) {
 	requestedResources := resourcehelpers.PodRequests(pod, resourcehelpers.PodResourcesOptions{
 		ExcludeOverhead: true,
 	})
@@ -110,8 +112,7 @@ func calculateRequestedResources(
 	}
 	requestedResources = resources.SumResources(requestedResources, gpuSharingRequestedResources)
 
-	draGPURequested := commonresources.DRAGPUResourceListFromClaims(draClaims)
-	requestedResources = resources.SumResources(requestedResources, draGPURequested)
+	requestedResources = resources.SumResources(requestedResources, draGPUs)
 
 	return requestedResources, nil
 }

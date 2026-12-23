@@ -5,7 +5,10 @@ package node_info
 
 import (
 	"fmt"
+	"maps"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/pod_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/pod_status"
@@ -31,6 +34,14 @@ type GpuSharingNodeInfo struct {
 	// (status.reservedFor with more than one entry) contributes to the node's
 	// GPU vectors only once, and is releasing only while all of its pods are.
 	DRASharedDeviceRefCount map[string]DRADeviceRefs
+
+	// DRAGPUShares holds the allocated shares of DRA GPU devices (consumable capacity), by device
+	// (keyed by driver/pool/device) and share ID.
+	DRAGPUShares map[string]map[types.UID]DRAGPUShare
+
+	// PlacedDRANanoShares is the sum of the shares, in nano-GPUs, of pods that this session placed on
+	// the node before the DRA allocator assigned their devices.
+	PlacedDRANanoShares int64
 }
 
 func newGpuSharingNodeInfo() *GpuSharingNodeInfo {
@@ -42,6 +53,7 @@ func newGpuSharingNodeInfo() *GpuSharingNodeInfo {
 		AllocatedSharedGPUsMemory: make(map[string]int64),
 
 		DRASharedDeviceRefCount: make(map[string]DRADeviceRefs),
+		DRAGPUShares:            make(map[string]map[types.UID]DRAGPUShare),
 	}
 }
 
@@ -63,6 +75,10 @@ func (g *GpuSharingNodeInfo) Clone() *GpuSharingNodeInfo {
 	for k, v := range g.DRASharedDeviceRefCount {
 		gpuSharingNodeInfo.DRASharedDeviceRefCount[k] = v
 	}
+	for k, v := range g.DRAGPUShares {
+		gpuSharingNodeInfo.DRAGPUShares[k] = maps.Clone(v)
+	}
+	gpuSharingNodeInfo.PlacedDRANanoShares = g.PlacedDRANanoShares
 
 	return gpuSharingNodeInfo
 }
@@ -372,10 +388,11 @@ func (ni *NodeInfo) isSharedGpuMarkedAsReleasing(gpuGroup string) bool {
 // shared GPU devices, expressed as a fraction of whole GPUs. Each device's remaining memory
 // is converted to a fraction of the device's total memory.
 func (ni *NodeInfo) AvailableSharedGPUFractions() float64 {
+	idleDRAShares, releasingDRAShares := ni.availableDRAGpuShares()
+	total := idleDRAShares + releasingDRAShares
 	if ni.MemoryOfEveryGpuOnNode <= 0 {
-		return 0
+		return total
 	}
-	total := 0.0
 	for gpuGroup, usedMemory := range ni.UsedSharedGPUsMemory {
 		if usedMemory <= 0 {
 			continue
@@ -401,7 +418,7 @@ func (ni *NodeInfo) unmarkSharedGpuAsReleasing(gpuGroup string) {
 /************* Fractions *************/
 
 func (ni *NodeInfo) getSumOfAvailableSharedGPUs() (float64, int64) {
-	sumOfSharedGPUs := float64(0)
+	sumOfSharedGPUs, _ := ni.availableDRAGpuShares()
 	sumOfSharedGPUsMemory := int64(0)
 	for _, allocatedSharedGPUs := range ni.AllocatedSharedGPUsMemory {
 		if allocatedSharedGPUs > 0 {
@@ -413,7 +430,7 @@ func (ni *NodeInfo) getSumOfAvailableSharedGPUs() (float64, int64) {
 }
 
 func (ni *NodeInfo) getSumOfReleasingSharedGPUs() (float64, int64) {
-	sumOfSharedGPUs := float64(0)
+	_, sumOfSharedGPUs := ni.availableDRAGpuShares()
 	sumOfSharedGPUsMemory := int64(0)
 	for gpuGroup, releasingSharedGPUs := range ni.ReleasingSharedGPUsMemory {
 		if releasingSharedGPUs > 0 && !ni.isGpuReleasingFromSharedTasks(gpuGroup) {

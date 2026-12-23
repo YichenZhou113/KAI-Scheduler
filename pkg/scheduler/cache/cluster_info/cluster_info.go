@@ -33,6 +33,7 @@ import (
 	"k8s.io/dynamic-resource-allocation/deviceclass/extendedresourcecache"
 	klog "k8s.io/klog/v2"
 
+	"github.com/kai-scheduler/KAI-scheduler/pkg/common/k8s_utils"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/bindrequest_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/common_info"
@@ -164,6 +165,7 @@ func (c *ClusterInfo) Snapshot() (*api.ClusterInfo, error) {
 		err = errors.WithStack(fmt.Errorf("error listing resource slices: %w", err))
 		return nil, err
 	}
+	snapshot.GPUDeviceCapacities = newGPUDeviceCapacities(snapshot.ResourceSlices, snapshot.Nodes)
 
 	snapshot.BindRequests, snapshot.FailedBindRequestsForShard, err = c.snapshotBindRequests()
 	if err != nil {
@@ -171,7 +173,7 @@ func (c *ClusterInfo) Snapshot() (*api.ClusterInfo, error) {
 		return nil, err
 	}
 
-	snapshot.Pods, err = c.addTasksToNodes(allPods, existingPods, snapshot.Nodes, snapshot.BindRequests, snapshot.ResourceClaims, snapshot.ResourceVectorMap)
+	snapshot.Pods, err = c.addTasksToNodes(allPods, existingPods, snapshot.Nodes, snapshot.BindRequests, snapshot.ResourceClaims, snapshot.GPUDeviceCapacities, snapshot.ResourceVectorMap)
 	if err != nil {
 		err = errors.WithStack(fmt.Errorf("error adding tasks to nodes: %w", err))
 		return nil, err
@@ -327,6 +329,29 @@ func (c *ClusterInfo) populateNodeResourceTopologies(nodes map[string]*node_info
 	}
 }
 
+// newGPUDeviceCapacities indexes the capacities of the GPU devices and sets them on the nodes. Pending claims are
+// estimated from the devices of the given nodes only, and only while the DRA allocator can allocate shares: without
+// the DRAConsumableCapacity feature it ignores the capacity a claim requests.
+func newGPUDeviceCapacities(
+	resourceSlices []*resourceapi.ResourceSlice, nodes map[string]*node_info.NodeInfo,
+) *resources.GPUDeviceCapacities {
+	sharesEnabled := k8s_utils.GetK8sFeatures().EnableDRAConsumableCapacity
+	capacities := resources.NewGPUDeviceCapacities(resourceSlices, func(slice *resourceapi.ResourceSlice) bool {
+		if !sharesEnabled {
+			return false
+		}
+		if slice.Spec.NodeName == nil {
+			return true
+		}
+		_, found := nodes[*slice.Spec.NodeName]
+		return found
+	})
+	for _, node := range nodes {
+		node.GPUDeviceCapacities = capacities
+	}
+	return capacities
+}
+
 // populateDRAGPUs counts GPUs from DRA ResourceSlices for nodes that don't have extended resources.
 func (c *ClusterInfo) populateDRAGPUs(nodes map[string]*node_info.NodeInfo) {
 	slicesByNode, err := c.dataLister.ListResourceSlicesByNode()
@@ -367,10 +392,11 @@ func (c *ClusterInfo) populateDRAGPUs(nodes map[string]*node_info.NodeInfo) {
 
 func (c *ClusterInfo) addTasksToNodes(allPods []*v1.Pod, existingPodsMap map[common_info.PodID]*pod_info.PodInfo,
 	nodes map[string]*node_info.NodeInfo, bindRequests bindrequest_info.BindRequestMap,
-	draResourceClaims []*resourceapi.ResourceClaim, vectorMap *resource_info.ResourceVectorMap) (
+	draResourceClaims []*resourceapi.ResourceClaim, gpuDeviceCapacities *resources.GPUDeviceCapacities,
+	vectorMap *resource_info.ResourceVectorMap) (
 	[]*v1.Pod, error) {
 
-	nodePodInfosMap, nodeReservationPodInfosMap, err := c.getNodeToPodInfosMap(allPods, bindRequests, draResourceClaims, vectorMap)
+	nodePodInfosMap, nodeReservationPodInfosMap, err := c.getNodeToPodInfosMap(allPods, bindRequests, draResourceClaims, gpuDeviceCapacities, vectorMap)
 	if err != nil {
 		return nil, err
 	}
@@ -540,7 +566,8 @@ func (c *ClusterInfo) setPodGroupWithIndex(podGroup *enginev2alpha2.PodGroup, po
 }
 
 func (c *ClusterInfo) getNodeToPodInfosMap(allPods []*v1.Pod, bindRequests bindrequest_info.BindRequestMap,
-	draResourceClaims []*resourceapi.ResourceClaim, vectorMap *resource_info.ResourceVectorMap) (
+	draResourceClaims []*resourceapi.ResourceClaim, gpuDeviceCapacities *resources.GPUDeviceCapacities,
+	vectorMap *resource_info.ResourceVectorMap) (
 	map[string][]*pod_info.PodInfo, map[string][]*pod_info.PodInfo, error) {
 	nodePodInfosMap := map[string][]*pod_info.PodInfo{}
 	nodeReservationPodInfosMap := map[string][]*pod_info.PodInfo{}
@@ -560,6 +587,7 @@ func (c *ClusterInfo) getNodeToPodInfosMap(allPods []*v1.Pod, bindRequests bindr
 		podInfo := pod_info.NewTaskInfo(pod, vectorMap, pod_info.TaskInfoOptions{
 			BindRequest:               podBindRequest,
 			DraPodClaims:              draPodClaims,
+			GPUDeviceCapacities:       gpuDeviceCapacities,
 			StuckInReleasingThreshold: c.stuckInReleasingThreshold,
 		})
 

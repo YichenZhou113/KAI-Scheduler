@@ -45,6 +45,7 @@ import (
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/k8s_utils"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/log"
 	commonconstants "github.com/kai-scheduler/api/constants"
+	draresources "github.com/kai-scheduler/api/utilities/resources"
 )
 
 const (
@@ -80,6 +81,8 @@ type NodeInfo struct {
 	// Shared resource vector index map for this node
 	VectorMap             *resource_info.ResourceVectorMap
 	DeviceClassByResource *extendedresourcecache.ExtendedResourceCache
+	// GPUDeviceCapacities tells how much of a GPU each allocated share of a DRA device takes.
+	GPUDeviceCapacities *draresources.GPUDeviceCapacities
 
 	AccessibleStorageCapacities map[common_info.StorageClassID][]*sc_info.StorageCapacityInfo
 
@@ -805,17 +808,18 @@ func (ni *NodeInfo) GetMigStrategy() MigStrategy {
 }
 
 // GetRequiredInitQuota returns the quota the pod takes when placed on this node. Its GPUs include
-// the DRA GPU devices it gets on this node, which for an "All" request is every matching device on it.
+// the DRA GPU devices it gets on this node, which for an "All" request is every matching device on it,
+// and for a request for part of a device is that part of the device it gets.
 func (ni *NodeInfo) GetRequiredInitQuota(pi *pod_info.PodInfo) resource_info.ResourceVector {
 	result := pi.ResReqVector.Clone()
 	var gpus float64
 	if len(pi.GpuRequirement.MigResources()) != 0 {
-		gpus = pi.GpuRequirement.GetGpusQuota() - float64(pi.GpuRequirement.GetDraGpusCount())
+		gpus = pi.GpuRequirement.GetGpusQuota() - pi.GpuRequirement.GetDraGpusQuota()
 	} else {
 		gpus = float64(pi.GpuRequirement.GetNumOfGpuDevices()) * ni.getGpuMemoryFractionalOnNode(ni.GetResourceGpuMemory(&pi.GpuRequirement))
 	}
-	for _, count := range pi.DraGpusOnNode(ni.Name) {
-		gpus += float64(count)
+	for _, draGpus := range pi.DraGpusOnNode(ni.Name) {
+		gpus += draGpus.GPUs()
 	}
 	result.Set(resource_info.GPUIndex, gpus)
 	return result
@@ -840,10 +844,11 @@ func (ni *NodeInfo) setAcceptedResources(pi *pod_info.PodInfo) {
 			pi.GpuRequirement.GPUs(), 0)
 
 		// A pod placed on this node in this session gets the DRA GPUs recorded for this node: for an
-		// "All" request, every matching device on it. For other pods GpuRequirement already counts the
-		// devices their claims were allocated.
+		// "All" request, every matching device on it, and for a request for part of a device, its share of
+		// the device it gets. For other pods GpuRequirement already counts the devices their claims were
+		// allocated.
 		// TODO: FirstAvailable requests are not counted.
-		draGpus := pi.GpuRequirement.DraGpuCounts()
+		draGpus := pi.GpuRequirement.DraGpus()
 		if pi.Status == pod_status.Allocated || pi.Status == pod_status.Pipelined {
 			draGpus = pi.DraGpusOnNode(ni.Name)
 		}
@@ -851,7 +856,7 @@ func (ni *NodeInfo) setAcceptedResources(pi *pod_info.PodInfo) {
 	}
 	// AcceptedResourceVector starts from ResReqVector (same base resources) with GPU set from accepted
 	pi.AcceptedResourceVector = pi.ResReqVector.Clone()
-	pi.AcceptedResourceVector.Set(resource_info.GPUIndex, pi.AcceptedGpuRequirement.GPUs()+float64(pi.AcceptedGpuRequirement.GetDraGpusCount()))
+	pi.AcceptedResourceVector.Set(resource_info.GPUIndex, pi.AcceptedGpuRequirement.GPUs()+pi.AcceptedGpuRequirement.GetDraGpusQuota())
 	for migName, migCount := range pi.AcceptedGpuRequirement.MigResources() {
 		if idx := pi.VectorMap.GetIndex(migName); idx >= 0 {
 			pi.AcceptedResourceVector.Set(idx, float64(migCount))
@@ -868,8 +873,19 @@ func (ni *NodeInfo) lessEqualTaskToNodeResources(
 	if !ni.lessEqualVectorsExcludingGPU(task.ResReqVector, nodeResourcesVector) {
 		return false
 	}
-	return task.ResReqVector.Get(resource_info.GPUIndex) <=
-		nodeResourcesVector.Get(resource_info.GPUIndex)+ni.sharedDRAGpuDiscount(task)
+	// A share of a GPU can fit on a device that is already in use, and only the DRA allocator knows
+	// whether one has room. So shares need a GPU on the node, but not an idle one.
+	wholeGpus := task.ResReqVector.Get(resource_info.GPUIndex)
+	if draGpus := task.GpuRequirement.TotalDraGpus(); draGpus.NanoShares > 0 {
+		if ni.AllocatableVector.Get(resource_info.GPUIndex) <= 0 {
+			return false
+		}
+		wholeGpus = task.GpuRequirement.GPUs() + float64(draGpus.Devices)
+		if wholeGpus == 0 {
+			return true
+		}
+	}
+	return wholeGpus <= nodeResourcesVector.Get(resource_info.GPUIndex)+ni.sharedDRAGpuDiscount(task)
 }
 
 func isMigResource(rName v1.ResourceName) bool {

@@ -15,6 +15,7 @@ import (
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/pod_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/pod_status"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/resource_info"
+	"github.com/kai-scheduler/api/utilities/resources"
 )
 
 const draGPUDeviceClass = "gpu.nvidia.com"
@@ -47,7 +48,7 @@ func podWithUnallocatedAllClaim(status pod_status.PodStatus) *pod_info.PodInfo {
 		DraPodClaims: []*resourceapi.ResourceClaim{claim},
 	})
 	task.Status = status
-	task.SetDraGpusOnNode("node-a", map[string]int64{draGPUDeviceClass: 8})
+	task.SetDraGpusOnNode("node-a", map[string]resources.DRAGPUs{draGPUDeviceClass: {Devices: 8}})
 	return task
 }
 
@@ -80,7 +81,7 @@ func TestSetAcceptedResources_DRAGpusOnNode(t *testing.T) {
 
 			ni.setAcceptedResources(task)
 
-			assert.Equal(t, int64(tt.expectedGPUs), task.AcceptedGpuRequirement.GetDraGpusCount())
+			assert.Equal(t, int64(tt.expectedGPUs), task.AcceptedGpuRequirement.TotalDraGpus().Devices)
 			assert.Equal(t, tt.expectedGPUs, task.AcceptedResourceVector.Get(resource_info.GPUIndex))
 		})
 	}

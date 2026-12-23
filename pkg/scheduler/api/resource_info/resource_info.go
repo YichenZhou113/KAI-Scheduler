@@ -147,9 +147,7 @@ func (r *Resource) AddResourceRequirements(req *ResourceRequirements) {
 	}
 	r.BaseResource.Add(&req.BaseResource)
 	r.gpus += req.GPUs()
-	for _, rQuant := range req.draGpuCounts {
-		r.gpus += float64(rQuant)
-	}
+	r.gpus += req.GetDraGpusQuota()
 	for migProfile, migCount := range req.MigResources() {
 		r.BaseResource.scalarResources[migProfile] += migCount
 	}
@@ -178,9 +176,7 @@ func (r *Resource) AddVectorAndGpuReq(vec ResourceVector, vectorMap *ResourceVec
 func (r *Resource) SubResourceRequirements(req *ResourceRequirements) {
 	r.BaseResource.Sub(&req.BaseResource)
 	r.gpus -= req.GPUs()
-	for _, rQuant := range req.draGpuCounts {
-		r.gpus -= float64(rQuant)
-	}
+	r.gpus -= req.GetDraGpusQuota()
 	for migProfile, migCount := range req.MigResources() {
 		r.BaseResource.scalarResources[migProfile] -= migCount
 	}

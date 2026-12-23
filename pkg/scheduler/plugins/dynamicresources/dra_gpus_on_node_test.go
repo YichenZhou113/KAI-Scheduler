@@ -18,6 +18,7 @@ import (
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/pod_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/podgroup_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/resource_info"
+	"github.com/kai-scheduler/api/utilities/resources"
 )
 
 const gpuDeviceClass = "gpu.nvidia.com"
@@ -74,24 +75,24 @@ func TestCheckDraGpusOnNode(t *testing.T) {
 		name          string
 		snapshotClaim *resourceapi.ResourceClaim
 		claimOnNode   *resourceapi.ResourceClaim
-		previousCount map[string]int64 // recorded by an earlier check on the node
+		previousCount map[string]resources.DRAGPUs // recorded by an earlier check on the node
 		overCapacity  bool
 		expectErr     bool
 		expectChecked bool
-		expectOnNode  map[string]int64
+		expectOnNode  map[string]resources.DRAGPUs
 	}{
 		{
 			name:          "ExactCount claim gets what it requests: nothing recorded or checked",
 			snapshotClaim: exactClaim,
 			claimOnNode:   allocated(exactClaim, 2),
-			expectOnNode:  map[string]int64{gpuDeviceClass: 2},
+			expectOnNode:  map[string]resources.DRAGPUs{gpuDeviceClass: {Devices: 2}},
 		},
 		{
 			name:          "unallocated All claim: its devices on the node are recorded and checked",
 			snapshotClaim: allClaim,
 			claimOnNode:   allocated(allClaim, 8),
 			expectChecked: true,
-			expectOnNode:  map[string]int64{gpuDeviceClass: 8},
+			expectOnNode:  map[string]resources.DRAGPUs{gpuDeviceClass: {Devices: 8}},
 		},
 		{
 			name:          "unallocated All claim over the queue capacity does not fit",
@@ -100,20 +101,20 @@ func TestCheckDraGpusOnNode(t *testing.T) {
 			overCapacity:  true,
 			expectErr:     true,
 			expectChecked: true,
-			expectOnNode:  map[string]int64{gpuDeviceClass: 8},
+			expectOnNode:  map[string]resources.DRAGPUs{gpuDeviceClass: {Devices: 8}},
 		},
 		{
 			name:          "All claim allocated at the snapshot and re-placed on its node: already counted, nothing recorded",
 			snapshotClaim: allocated(allClaim, 8),
 			claimOnNode:   allocated(allClaim, 8),
-			expectOnNode:  map[string]int64{gpuDeviceClass: 8},
+			expectOnNode:  map[string]resources.DRAGPUs{gpuDeviceClass: {Devices: 8}},
 		},
 		{
 			name:          "a count recorded earlier is cleared once it matches the request",
 			snapshotClaim: allClaim,
 			claimOnNode:   allocated(allClaim, 1),
-			previousCount: map[string]int64{gpuDeviceClass: 8},
-			expectOnNode:  map[string]int64{gpuDeviceClass: 1},
+			previousCount: map[string]resources.DRAGPUs{gpuDeviceClass: {Devices: 8}},
+			expectOnNode:  map[string]resources.DRAGPUs{gpuDeviceClass: {Devices: 1}},
 		},
 	}
 	for _, tt := range tests {
@@ -138,7 +139,7 @@ func TestCheckDraGpusOnNode(t *testing.T) {
 
 			assert.Equal(t, tt.expectErr, err != nil, "error: %v", err)
 			if tt.expectChecked {
-				assert.Equal(t, float64(tt.expectOnNode[gpuDeviceClass]), checkedGPUs,
+				assert.Equal(t, tt.expectOnNode[gpuDeviceClass].GPUs(), checkedGPUs,
 					"the capacity check sees the devices the pod gets on the node")
 			} else {
 				assert.Equal(t, -1.0, checkedGPUs, "no capacity check expected")

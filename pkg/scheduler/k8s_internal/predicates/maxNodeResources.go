@@ -16,6 +16,7 @@ import (
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/node_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/pod_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/resource_info"
+	"github.com/kai-scheduler/api/utilities/resources"
 	resourceapi "k8s.io/api/resource/v1"
 )
 
@@ -25,6 +26,8 @@ type MaxNodeResourcesPredicate struct {
 	resourceClaimsMap  map[string]*resourceapi.ResourceClaim
 	podsToClaimsMap    map[types.UID]map[types.UID]*resourceapi.ResourceClaim
 	schedulerShardName string
+
+	gpuDeviceCapacities *resources.GPUDeviceCapacities
 }
 
 func NewMaxNodeResourcesPredicate(nodesMap map[string]*node_info.NodeInfo, resourceClaims []*resourceapi.ResourceClaim, nodePoolName string) *MaxNodeResourcesPredicate {
@@ -38,6 +41,8 @@ func NewMaxNodeResourcesPredicate(nodesMap map[string]*node_info.NodeInfo, resou
 	}
 
 	for _, node := range nodesMap {
+		// All nodes hold the capacities of the devices in the cluster.
+		predicate.gpuDeviceCapacities = node.GPUDeviceCapacities
 		if predicate.vectorMap == nil {
 			predicate.vectorMap = node.VectorMap
 			predicate.maxResources = node.AllocatableVector.Clone()
@@ -69,7 +74,8 @@ func (mnr *MaxNodeResourcesPredicate) PreFilter(_ context.Context, _ ksf.CycleSt
 
 	draPodClaims := resource_info.GetDraPodClaims(pod, mnr.resourceClaimsMap, mnr.podsToClaimsMap)
 	podInfo := pod_info.NewTaskInfo(pod, mnr.vectorMap, pod_info.TaskInfoOptions{
-		DraPodClaims: draPodClaims,
+		DraPodClaims:        draPodClaims,
+		GPUDeviceCapacities: mnr.gpuDeviceCapacities,
 	})
 	gpuIdx := resource_info.GPUIndex
 	cpuIdx := resource_info.CPUIndex

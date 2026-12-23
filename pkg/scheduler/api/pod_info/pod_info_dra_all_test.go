@@ -17,6 +17,7 @@ import (
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/bindrequest_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/resource_info"
 	schedulingv1alpha2 "github.com/kai-scheduler/api/scheduling/v1alpha2"
+	"github.com/kai-scheduler/api/utilities/resources"
 )
 
 const testGPUDeviceClass = "gpu.nvidia.com"
@@ -106,7 +107,7 @@ func TestNewTaskInfo_DRAAllClaim(t *testing.T) {
 				DraPodClaims: []*resourceapi.ResourceClaim{claim},
 			})
 
-			assert.Equal(t, pi.GpuRequirement.GetDraGpusCount(), tt.expectedDraGpus)
+			assert.Equal(t, pi.GpuRequirement.TotalDraGpus().Devices, tt.expectedDraGpus)
 			assert.Equal(t, pi.ResReqVector.Get(resource_info.GPUIndex), float64(tt.expectedDraGpus))
 			assert.Assert(t, claim.Status.Allocation == tt.claimAllocation, "the session's claim must not be modified")
 		})
@@ -117,13 +118,13 @@ func TestDraGpusOnNode(t *testing.T) {
 	pi := NewTaskInfo(podWithClaim("all-gpus"), resource_info.NewResourceVectorMap(), TaskInfoOptions{
 		DraPodClaims: []*resourceapi.ResourceClaim{allModeGPUClaim("all-gpus")},
 	})
-	requested := map[string]int64{testGPUDeviceClass: 1}
+	requested := map[string]resources.DRAGPUs{testGPUDeviceClass: {Devices: 1}}
 	assert.DeepEqual(t, pi.DraGpusOnNode("node-a"), requested)
 
-	pi.SetDraGpusOnNode("node-a", map[string]int64{testGPUDeviceClass: 8})
-	assert.DeepEqual(t, pi.DraGpusOnNode("node-a"), map[string]int64{testGPUDeviceClass: 8})
+	pi.SetDraGpusOnNode("node-a", map[string]resources.DRAGPUs{testGPUDeviceClass: {Devices: 8}})
+	assert.DeepEqual(t, pi.DraGpusOnNode("node-a"), map[string]resources.DRAGPUs{testGPUDeviceClass: {Devices: 8}})
 	assert.DeepEqual(t, pi.DraGpusOnNode("node-b"), requested)
-	assert.DeepEqual(t, pi.Clone().DraGpusOnNode("node-a"), map[string]int64{testGPUDeviceClass: 8})
+	assert.DeepEqual(t, pi.Clone().DraGpusOnNode("node-a"), map[string]resources.DRAGPUs{testGPUDeviceClass: {Devices: 8}})
 
 	pi.SetDraGpusOnNode("node-a", nil)
 	assert.DeepEqual(t, pi.DraGpusOnNode("node-a"), requested)
@@ -161,5 +162,5 @@ func TestNewTaskInfo_DRAAllTemplateClaimAllocatedByBindRequest(t *testing.T) {
 		DraPodClaims: []*resourceapi.ResourceClaim{claim},
 	})
 
-	assert.Equal(t, pi.GpuRequirement.GetDraGpusCount(), int64(8))
+	assert.Equal(t, pi.GpuRequirement.TotalDraGpus().Devices, int64(8))
 }

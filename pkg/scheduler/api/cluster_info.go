@@ -36,6 +36,7 @@ import (
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/storageclaim_info"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/storageclass_info"
 	kaiv1alpha1 "github.com/kai-scheduler/api/kai/v1alpha1"
+	"github.com/kai-scheduler/api/utilities/resources"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/dynamic-resource-allocation/deviceclass/extendedresourcecache"
 )
@@ -47,6 +48,7 @@ type ClusterInfo struct {
 	Nodes                      map[string]*node_info.NodeInfo
 	ResourceClaims             []*resourceapi.ResourceClaim
 	ResourceSlices             []*resourceapi.ResourceSlice
+	GPUDeviceCapacities        *resources.GPUDeviceCapacities
 	DeviceClasses              []*resourceapi.DeviceClass
 	BindRequests               bindrequest_info.BindRequestMap
 	FailedBindRequestsForShard []*bindrequest_info.BindRequestInfo

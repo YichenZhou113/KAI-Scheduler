@@ -385,26 +385,27 @@ func (drap *draPlugin) filter(task *pod_info.PodInfo, job *podgroup_info.PodGrou
 
 // checkDraGpusOnNode records on the pod the DRA GPU devices it gets on the node, counted from
 // claimsOnNode, its claims as they are or would be allocated there. An "All" request gets every
-// matching device on the node but counts as one device until it is allocated, so this count can be
-// higher than the pod's GpuRequirement. In that case the capacity checks that ran before this filter
-// counted too few GPUs, so the pod's queue capacity is checked again with the recorded count.
+// matching device on the node but counts as one device until it is allocated, and a request for part of
+// a device is a larger share of a smaller device, so this count can be higher than the pod's
+// GpuRequirement. In that case the capacity checks that ran before this filter counted too few GPUs, so
+// the pod's queue capacity is checked again with the recorded count.
 func (drap *draPlugin) checkDraGpusOnNode(task *pod_info.PodInfo, job *podgroup_info.PodGroupInfo,
 	nodeInfo *node_info.NodeInfo, claimsOnNode []*resourceapi.ResourceClaim,
 ) error {
-	draGpus := resources.ExtractDRAGPUResourcesFromClaims(claimsOnNode)
-	if maps.Equal(draGpus, task.GpuRequirement.DraGpuCounts()) {
+	draGpus := resources.ExtractDRAGPUsFromClaims(claimsOnNode, nodeInfo.GPUDeviceCapacities)
+	if maps.Equal(draGpus, task.GpuRequirement.DraGpus()) {
 		task.SetDraGpusOnNode(nodeInfo.Name, nil)
 		return nil
 	}
 	task.SetDraGpusOnNode(nodeInfo.Name, draGpus)
 
 	if result := drap.isTaskAllocationOnNodeOverCapacity(task, job, nodeInfo); !result.IsSchedulable {
-		devices := int64(0)
-		for _, count := range draGpus {
-			devices += count
+		total := resources.DRAGPUs{}
+		for _, gpus := range draGpus {
+			total = total.Add(gpus)
 		}
-		return fmt.Errorf("pod %s/%s would get %d DRA GPU devices on node %s, which is over its queue capacity: %s",
-			task.Namespace, task.Name, devices, nodeInfo.Name, result.Message)
+		return fmt.Errorf("pod %s/%s would get %g DRA GPUs on node %s, which is over its queue capacity: %s",
+			task.Namespace, task.Name, total.GPUs(), nodeInfo.Name, result.Message)
 	}
 	return nil
 }

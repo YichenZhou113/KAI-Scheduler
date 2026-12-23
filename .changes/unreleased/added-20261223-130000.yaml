@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Charge DRA claims for part of a GPU's memory (consumable capacity) as that part of a GPU in queue quota, fair share, node accounting and queue status, instead of as a whole GPU
+custom:
+  Author: "YichenZhou113"
+  Issue: "3015"

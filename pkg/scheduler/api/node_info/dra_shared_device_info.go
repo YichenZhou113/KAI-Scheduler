@@ -4,9 +4,11 @@
 package node_info
 
 import (
+	"math"
 	"slices"
 
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	"github.com/kai-scheduler/KAI-scheduler/pkg/scheduler/api/pod_info"
@@ -20,32 +22,54 @@ func draDeviceKey(result resourceapi.DeviceRequestAllocationResult) string {
 	return result.Driver + "/" + result.Pool + "/" + result.Device
 }
 
-// allocatedGPUDeviceKeys returns the keys of all GPU devices allocated to the
-// task via DRA ResourceClaims. Non-GPU devices and admin access allocations are
+// DRAGPUShare is a share of a DRA GPU device, and the pods that reference it. Several pods can use
+// one share through a common ResourceClaim.
+type DRAGPUShare struct {
+	DRADeviceRefs
+	NanoGPUs int64
+}
+
+// allocatedGPUShare is a share of a DRA GPU device allocated to a task.
+type allocatedGPUShare struct {
+	deviceKey string
+	shareID   types.UID
+	nanoGPUs  int64
+}
+
+// allocatedGPUDevices returns the GPU devices allocated to the task via DRA
+// ResourceClaims: the keys of the whole devices, and the shares of devices that
+// other claims can use too. Non-GPU devices and admin access allocations are
 // ignored: they are not part of the GPU accounting that this dedup protects.
-func allocatedGPUDeviceKeys(task *pod_info.PodInfo) []string {
-	var keys []string
+func (ni *NodeInfo) allocatedGPUDevices(task *pod_info.PodInfo) (keys []string, shares []allocatedGPUShare) {
 	for _, claimAllocation := range task.ResourceClaimInfo {
 		if claimAllocation == nil || claimAllocation.Allocation == nil {
 			continue
 		}
-		for _, result := range claimAllocation.Allocation.Devices.Results {
+		for i := range claimAllocation.Allocation.Devices.Results {
+			result := &claimAllocation.Allocation.Devices.Results[i]
 			if !resources.IsGPUDeviceClass(result.Driver) || ptr.Deref(result.AdminAccess, false) {
 				continue
 			}
-			keys = append(keys, draDeviceKey(result))
+			if nanoGPUs, isShare := ni.GPUDeviceCapacities.AllocatedShare(result); isShare {
+				shares = append(shares, allocatedGPUShare{
+					deviceKey: draDeviceKey(*result), shareID: *result.ShareID, nanoGPUs: nanoGPUs,
+				})
+				continue
+			}
+			keys = append(keys, draDeviceKey(*result))
 		}
 	}
-	return keys
+	return keys, shares
 }
 
-// sharedDRAGpuDiscount returns the number of GPU devices the task requests via
+// sharedDRAGpuDiscount returns the number of whole GPU devices the task requests via
 // DRA claims that are already counted on this node for other pods. A task that
 // shares an allocated device with a running pod does not need additional GPU
 // capacity for that device.
 func (ni *NodeInfo) sharedDRAGpuDiscount(task *pod_info.PodInfo) float64 {
 	discount := 0.0
-	for _, key := range allocatedGPUDeviceKeys(task) {
+	deviceKeys, _ := ni.allocatedGPUDevices(task)
+	for _, key := range deviceKeys {
 		if ni.DRASharedDeviceRefCount[key].hasReferences() {
 			discount++
 		}
@@ -104,6 +128,9 @@ func (r DRADeviceRefs) contribution() draGpuDelta {
 // instead of per pod. It removes them from resourcesToTrack and returns the
 // change to the node's GPU vectors, so a device referenced by several pods is
 // counted once and is releasing only while all of them are.
+//
+// A device used through shares adds the sum of its shares to the used GPUs, but
+// is not idle for a pod that needs a whole GPU while any share of it is taken.
 // delta is +1 when the task is added to the node and -1 when it is removed.
 func (ni *NodeInfo) trackSharedDRAGpus(
 	task *pod_info.PodInfo, resourcesToTrack resource_info.ResourceVector, delta int,
@@ -116,7 +143,12 @@ func (ni *NodeInfo) trackSharedDRAGpus(
 		return draGpuDelta{}
 	}
 
-	deviceKeys := allocatedGPUDeviceKeys(task)
+	shares := task.AcceptedGpuRequirement.TotalDraGpus().NanoShares
+	deviceKeys, allocatedShares := ni.allocatedGPUDevices(task)
+	change := ni.trackDRAGpuShares(task, shares, allocatedShares, delta)
+
+	// Rounded, because the task's other GPUs are whole and the subtraction may not be exact.
+	current = math.Round(current - nanoSharesToGpus(shares))
 	if float64(len(deviceKeys)) > current {
 		// This case can happen when there is a discrepancy between the device class name
 		// detected as a gpu class and the driver name.
@@ -126,7 +158,6 @@ func (ni *NodeInfo) trackSharedDRAGpus(
 		deviceKeys = deviceKeys[:int(current)]
 	}
 
-	var change draGpuDelta
 	for _, deviceKey := range deviceKeys {
 		refs := ni.DRASharedDeviceRefCount[deviceKey]
 		before := refs.contribution()
@@ -144,6 +175,106 @@ func (ni *NodeInfo) trackSharedDRAGpus(
 
 	resourcesToTrack.Set(resource_info.GPUIndex, current-float64(len(deviceKeys)))
 	return change
+}
+
+// trackDRAGpuShares books the task's shares of DRA GPU devices and returns the
+// change to the node's GPU vectors.
+//
+// A pod is added to its node before the DRA allocator assigns its devices. Until
+// the next session, the device its share is on is not known, so the share is only
+// taken off the capacity left for other shares. The idle GPUs are left alone: the
+// share may be on a device that is in use, and the DRA allocator does not give a
+// device with a share on it to a pod that needs a whole one.
+func (ni *NodeInfo) trackDRAGpuShares(
+	task *pod_info.PodInfo, nanoShares int64, allocatedShares []allocatedGPUShare, delta int,
+) draGpuDelta {
+	if nanoShares == 0 {
+		return draGpuDelta{}
+	}
+	if len(allocatedShares) == 0 {
+		ni.PlacedDRANanoShares += int64(delta) * nanoShares
+		return draGpuDelta{used: float64(delta) * nanoSharesToGpus(nanoShares)}
+	}
+
+	var change draGpuDelta
+	for _, allocated := range allocatedShares {
+		deviceShares := ni.DRAGPUShares[allocated.deviceKey]
+		if deviceShares == nil {
+			deviceShares = map[types.UID]DRAGPUShare{}
+			ni.DRAGPUShares[allocated.deviceKey] = deviceShares
+		}
+		before := sumDRAGpuShares(deviceShares).contribution()
+		share := deviceShares[allocated.shareID]
+		share.NanoGPUs = allocated.nanoGPUs
+		share.add(task.Status, delta)
+		if share.hasReferences() {
+			deviceShares[allocated.shareID] = share
+		} else {
+			delete(deviceShares, allocated.shareID)
+		}
+		after := sumDRAGpuShares(deviceShares).contribution()
+		if len(deviceShares) == 0 {
+			delete(ni.DRAGPUShares, allocated.deviceKey)
+		}
+		change.used += after.used - before.used
+		change.idle += after.idle - before.idle
+		change.releasing += after.releasing - before.releasing
+	}
+	return change
+}
+
+// draDeviceShares sums the shares of one device, in nano-GPUs, by how the pods that hold them are booked.
+type draDeviceShares struct {
+	refs                         DRADeviceRefs
+	active, releasing, pipelined int64
+}
+
+func sumDRAGpuShares(shares map[types.UID]DRAGPUShare) draDeviceShares {
+	var sum draDeviceShares
+	for _, share := range shares {
+		sum.refs.Active += share.Active
+		sum.refs.Releasing += share.Releasing
+		sum.refs.Pipelined += share.Pipelined
+		switch {
+		case share.Active > 0 || (share.Releasing > 0 && share.Pipelined > 0):
+			sum.active += share.NanoGPUs
+		case share.Releasing > 0:
+			sum.releasing += share.NanoGPUs
+		default:
+			sum.pipelined += share.NanoGPUs
+		}
+	}
+	return sum
+}
+
+// contribution is what the device adds to the node's GPU vectors. Its idle and
+// releasing GPUs follow the same rules as a whole device.
+func (s draDeviceShares) contribution() draGpuDelta {
+	contribution := s.refs.contribution()
+	if s.refs.hasReferences() {
+		contribution.used = nanoSharesToGpus(min(s.active+s.releasing+s.pipelined, resources.NanoGPUsPerGPU))
+	}
+	return contribution
+}
+
+// availableDRAGpuShares returns how much of the node's partly used DRA GPU
+// devices is idle and how much is releasing, in GPUs. A device whose shares are
+// all releasing is left out: it counts as a whole releasing GPU.
+func (ni *NodeInfo) availableDRAGpuShares() (idle, releasing float64) {
+	var idleNanoGPUs, releasingNanoGPUs int64
+	for _, deviceShares := range ni.DRAGPUShares {
+		sum := sumDRAGpuShares(deviceShares)
+		if sum.active == 0 && sum.pipelined == 0 {
+			continue
+		}
+		idleNanoGPUs += max(resources.NanoGPUsPerGPU-sum.active-sum.releasing-sum.pipelined, 0)
+		releasingNanoGPUs += sum.releasing
+	}
+	return nanoSharesToGpus(idleNanoGPUs - ni.PlacedDRANanoShares), nanoSharesToGpus(releasingNanoGPUs)
+}
+
+func nanoSharesToGpus(nanoShares int64) float64 {
+	return resources.DRAGPUs{NanoShares: nanoShares}.Shares()
 }
 
 // applySharedDRAGpus adds the change returned by trackSharedDRAGpus to the
