@@ -240,4 +240,4 @@ tool (
 // (e.g. node_modules/flatted), which ./... would otherwise build, vet and lint.
 ignore ./headlamp-plugin
 
-replace github.com/kai-scheduler/api => github.com/YichenZhou113/api v0.4.0-rc1.0.20261217075238-c2fae11ae6de
+replace github.com/kai-scheduler/api => github.com/YichenZhou113/api v0.4.0-rc1.0.20261223205156-1b3faf15390b

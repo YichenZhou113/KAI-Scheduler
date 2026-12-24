@@ -17,6 +17,8 @@ github.com/Pallinder/go-randomdata v1.2.0 h1:DZ41wBchNRb/0GfsePLiSwb0PHZmT67XY00
 github.com/Pallinder/go-randomdata v1.2.0/go.mod h1:yHmJgulpD2Nfrm0cR9tI/+oAgRqCQQixsA8HyRZfV9Y=
 github.com/YichenZhou113/api v0.4.0-rc1.0.20261217075238-c2fae11ae6de h1:C93LAay83x0BSP68G1HvzVMkgNo2R1g8L/qG8ndpSWE=
 github.com/YichenZhou113/api v0.4.0-rc1.0.20261217075238-c2fae11ae6de/go.mod h1:qkCfsYSXkpKyL2MktCk1OOf+VFnr7X0dJzk5OlEmLCA=
+github.com/YichenZhou113/api v0.4.0-rc1.0.20261223205156-1b3faf15390b h1:synyu/S5EHHjYWbJWvZ+1qQwDy5mSk7mG63nVap+PcM=
+github.com/YichenZhou113/api v0.4.0-rc1.0.20261223205156-1b3faf15390b/go.mod h1:qkCfsYSXkpKyL2MktCk1OOf+VFnr7X0dJzk5OlEmLCA=
 github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794 h1:xlwdaKcTNVW4PtpQb8aKA4Pjy0CdJHEqvFbAnvR5m2g=
 github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794/go.mod h1:7e+I0LQFUI9AXWxOfsQROs9xPhoJtbsyWcjJqDd4KPY=
 github.com/antihax/optional v1.0.0/go.mod h1:uupD/76wgC+ih3iEmQUL+0Ugr19nfwCT1kdvxnR2qWY=
