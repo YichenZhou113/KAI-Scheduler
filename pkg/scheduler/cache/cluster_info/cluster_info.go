@@ -165,7 +165,7 @@ func (c *ClusterInfo) Snapshot() (*api.ClusterInfo, error) {
 		err = errors.WithStack(fmt.Errorf("error listing resource slices: %w", err))
 		return nil, err
 	}
-	snapshot.GPUDeviceCapacities = newGPUDeviceCapacities(snapshot.ResourceSlices, snapshot.Nodes)
+	snapshot.GPUDeviceCapacities = newGPUDeviceCapacities(snapshot.ResourceSlices, snapshot.ResourceClaims, snapshot.Nodes)
 
 	snapshot.BindRequests, snapshot.FailedBindRequestsForShard, err = c.snapshotBindRequests()
 	if err != nil {
@@ -329,25 +329,25 @@ func (c *ClusterInfo) populateNodeResourceTopologies(nodes map[string]*node_info
 	}
 }
 
-// newGPUDeviceCapacities indexes the capacities of the GPU devices and sets them on the nodes. Pending claims are
-// estimated from the devices of the given nodes only, and only while the DRA allocator can allocate shares: without
-// the DRAConsumableCapacity feature it ignores the capacity a claim requests.
+// newGPUDeviceCapacities indexes the capacities of the GPU devices and sets them on the nodes. It logs
+// the devices that the claims hold shares of but are not published.
 func newGPUDeviceCapacities(
-	resourceSlices []*resourceapi.ResourceSlice, nodes map[string]*node_info.NodeInfo,
+	resourceSlices []*resourceapi.ResourceSlice, resourceClaims []*resourceapi.ResourceClaim,
+	nodes map[string]*node_info.NodeInfo,
 ) *resources.GPUDeviceCapacities {
-	sharesEnabled := k8s_utils.GetK8sFeatures().EnableDRAConsumableCapacity
-	capacities := resources.NewGPUDeviceCapacities(resourceSlices, func(slice *resourceapi.ResourceSlice) bool {
-		if !sharesEnabled {
-			return false
-		}
-		if slice.Spec.NodeName == nil {
-			return true
-		}
-		_, found := nodes[*slice.Spec.NodeName]
+	hasNode := func(nodeName string) bool {
+		_, found := nodes[nodeName]
 		return found
-	})
+	}
+	capacities := resources.NewGPUDeviceCapacities(
+		resourceSlices, hasNode, k8s_utils.GetK8sFeatures().EnableDRAConsumableCapacity)
 	for _, node := range nodes {
 		node.GPUDeviceCapacities = capacities
+	}
+
+	if unpublished := capacities.UnpublishedDevices(resourceClaims); len(unpublished) > 0 {
+		log.InfraLogger.V(2).Warnf("No ResourceSlice publishes GPU devices %v, estimating the size of their allocated shares",
+			unpublished)
 	}
 	return capacities
 }

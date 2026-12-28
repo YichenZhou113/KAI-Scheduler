@@ -86,7 +86,7 @@ func TestGetPodMetadata_TerminalPodSkipsResourceClaimLookup(t *testing.T) {
 			utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-			meta, err := GetPodMetadata(context.Background(), pod, kubeClient, "V1")
+			meta, err := GetPodMetadata(context.Background(), pod, kubeClient, DRAConfig{APIVersion: "V1"})
 			assert.NoError(t, err)
 			assert.NotNil(t, meta)
 			assert.Empty(t, meta.RequestedResources)
@@ -321,7 +321,7 @@ func TestGetPodMetadata_EffectiveRequests(t *testing.T) {
 			utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-			meta, err := GetPodMetadata(context.Background(), tt.pod, kubeClient, "V1")
+			meta, err := GetPodMetadata(context.Background(), tt.pod, kubeClient, DRAConfig{APIVersion: "V1"})
 			assert.NoError(t, err)
 			expected := resource.MustParse(tt.expectedCPU)
 			got := meta.AllocatedResources[v1.ResourceCPU]

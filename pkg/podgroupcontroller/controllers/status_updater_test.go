@@ -8,10 +8,13 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -772,6 +775,39 @@ func Test_handlePodGroupStatus(t *testing.T) {
 				t.Errorf("handlePodGroupStatus() got = %v, want %v",
 					updatedPodGroup.Status, tt.expectedChangedStatus)
 			}
+		})
+	}
+}
+
+// The selected nodes must be those of the scheduler that handles the pod group.
+func TestDRAConfigForPodGroup(t *testing.T) {
+	const poolLabel = "kai.scheduler/node-pool"
+	inPool, inOtherPool, inNoPool := labels.Set{poolLabel: "a"}, labels.Set{poolLabel: "b"}, labels.Set{}
+	for name, tt := range map[string]struct {
+		poolLabelKey   string
+		podGroupLabels map[string]string
+		want           []labels.Set
+	}{
+		"pod group in a node pool":  {poolLabel, map[string]string{poolLabel: "a"}, []labels.Set{inPool}},
+		"pod group in no node pool": {poolLabel, nil, []labels.Set{inNoPool}},
+		"no node pool label":        {"", nil, []labels.Set{inPool, inOtherPool, inNoPool}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reconciler := &PodGroupReconciler{
+				DRAAPIVersion: "V1", config: Configs{NodePoolLabelKey: tt.poolLabelKey, DRAGPUSharesEnabled: true},
+			}
+			draConfig, err := reconciler.draConfigForPodGroup(
+				&v2alpha2.PodGroup{ObjectMeta: metav1.ObjectMeta{Labels: tt.podGroupLabels}})
+			require.NoError(t, err)
+			assert.Equal(t, "V1", draConfig.APIVersion)
+			assert.True(t, draConfig.GPUSharesEnabled)
+			var selected []labels.Set
+			for _, nodeLabels := range []labels.Set{inPool, inOtherPool, inNoPool} {
+				if draConfig.NodeSelector.Matches(nodeLabels) {
+					selected = append(selected, nodeLabels)
+				}
+			}
+			assert.Equal(t, tt.want, selected)
 		})
 	}
 }

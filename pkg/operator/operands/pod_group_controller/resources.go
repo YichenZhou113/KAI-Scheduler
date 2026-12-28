@@ -13,8 +13,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/kubernetes/pkg/features"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	generate "github.com/kai-scheduler/KAI-scheduler/pkg/operator/cert-utils"
 	"github.com/kai-scheduler/KAI-scheduler/pkg/operator/operands/common"
@@ -46,11 +49,16 @@ func (p *PodGroupController) deploymentForKAIConfig(
 		return nil, err
 	}
 
+	draGPUSharesEnabled, err := draGPUSharesEnabledInAnyShard(ctx, runtimeClient)
+	if err != nil {
+		return nil, err
+	}
+
 	deployment.Spec.Replicas = config.Replicas
 	deployment.Spec.Template.Spec.Containers[0].Args = buildArgsList(
 		config,
-		*kaiConfig.Spec.Global.SchedulerName,
-		kaiConfig.Spec.Global.JSONLog,
+		kaiConfig.Spec.Global,
+		draGPUSharesEnabled,
 	)
 	deployment.Spec.Template.Spec.Containers[0].VolumeMounts = []v1.VolumeMount{
 		{
@@ -245,9 +253,13 @@ func (p *PodGroupController) webhookClientConfig(namespace, path string, cabundl
 	}
 }
 
-func buildArgsList(config *pod_group_controller.PodGroupController, schedulerName string, jsonLog *bool) []string {
+func buildArgsList(
+	config *pod_group_controller.PodGroupController, global *kaiv1.GlobalConfig, draGPUSharesEnabled bool,
+) []string {
 	args := []string{
-		"--scheduler-name", schedulerName,
+		"--scheduler-name", *global.SchedulerName,
+		"--nodepool-label-key", *global.NodePoolLabelKey,
+		fmt.Sprintf("--dra-gpu-shares-enabled=%t", draGPUSharesEnabled),
 	}
 
 	args = common.AddK8sClientConfigToArgs(config.Service.K8sClientConfig, args)
@@ -260,5 +272,26 @@ func buildArgsList(config *pod_group_controller.PodGroupController, schedulerNam
 		args = append(args, "--leader-elect")
 	}
 
-	return common.AddControllerRuntimeJSONLogArg(jsonLog, args)
+	return common.AddControllerRuntimeJSONLogArg(global.JSONLog, args)
+}
+
+// draGPUSharesEnabledInAnyShard returns whether a shard's scheduler can allocate shares of DRA GPUs. The
+// controller handles the pod groups of all shards, so it has one setting for all of them.
+func draGPUSharesEnabledInAnyShard(ctx context.Context, runtimeClient client.Reader) (bool, error) {
+	shards := &kaiv1.SchedulingShardList{}
+	if err := runtimeClient.List(ctx, shards); err != nil {
+		return false, err
+	}
+	for i := range shards.Items {
+		featureGates := utilfeature.DefaultMutableFeatureGate.DeepCopy()
+		if err := featureGates.Set(shards.Items[i].Spec.Args["feature-gates"]); err != nil {
+			// The scheduler of this shard does not start with these feature gates.
+			log.FromContext(ctx).Error(err, "Invalid feature gates", "shard", shards.Items[i].Name)
+			continue
+		}
+		if featureGates.Enabled(features.DRAConsumableCapacity) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

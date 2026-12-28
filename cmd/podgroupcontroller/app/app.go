@@ -92,6 +92,8 @@ func Run(options *Options, config *rest.Config, ctx context.Context) error {
 
 	configs := controllers.Configs{
 		MaxConcurrentReconciles: options.MaxConcurrentReconciles,
+		NodePoolLabelKey:        options.NodePoolLabelKey,
+		DRAGPUSharesEnabled:     options.DRAGPUSharesEnabled,
 	}
 	if err = (&controllers.PodGroupReconciler{
 		Client:        mgr.GetClient(),

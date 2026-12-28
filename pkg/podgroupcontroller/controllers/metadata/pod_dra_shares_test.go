@@ -13,6 +13,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -27,17 +28,23 @@ func TestGetPodMetadata_DRAGPUShare(t *testing.T) {
 	memory := func(value string) map[resourceapi.QualifiedName]resource.Quantity {
 		return map[resourceapi.QualifiedName]resource.Quantity{"memory": resource.MustParse(value)}
 	}
-	slice := &resourceapi.ResourceSlice{
-		ObjectMeta: metav1.ObjectMeta{Name: "node-a"},
-		Spec: resourceapi.ResourceSliceSpec{
-			Driver: gpu, NodeName: ptr.To("node-a"), Pool: resourceapi.ResourcePool{Name: "node-a"},
-			Devices: []resourceapi.Device{{
-				Name: "gpu-0", AllowMultipleAllocations: ptr.To(true),
-				Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{"memory": {Value: resource.MustParse("40Gi")}},
-			}},
-		},
+	// Each node is in a node pool of its own, named like the node.
+	node := func(name string) *v1.Node {
+		return &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"pool": name}}}
 	}
-	claim := func(allocated bool) *resourceapi.ResourceClaim {
+	slice := func(nodeName, gpuMemory string) *resourceapi.ResourceSlice {
+		return &resourceapi.ResourceSlice{
+			ObjectMeta: metav1.ObjectMeta{Name: nodeName},
+			Spec: resourceapi.ResourceSliceSpec{
+				Driver: gpu, NodeName: ptr.To(nodeName), Pool: resourceapi.ResourcePool{Name: nodeName},
+				Devices: []resourceapi.Device{{
+					Name: "gpu-0", AllowMultipleAllocations: ptr.To(true),
+					Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{"memory": {Value: resource.MustParse(gpuMemory)}},
+				}},
+			},
+		}
+	}
+	claim := func(allocatedOn string) *resourceapi.ResourceClaim {
 		c := &resourceapi.ResourceClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: "claim", Namespace: "default"},
 			Spec: resourceapi.ResourceClaimSpec{Devices: resourceapi.DeviceClaim{Requests: []resourceapi.DeviceRequest{{
@@ -47,10 +54,10 @@ func TestGetPodMetadata_DRAGPUShare(t *testing.T) {
 				},
 			}}}},
 		}
-		if allocated {
+		if allocatedOn != "" {
 			c.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
 				Results: []resourceapi.DeviceRequestAllocationResult{{
-					Request: "gpu", Driver: gpu, Pool: "node-a", Device: "gpu-0",
+					Request: "gpu", Driver: gpu, Pool: allocatedOn, Device: "gpu-0",
 					ShareID: ptr.To(types.UID("share")), ConsumedCapacity: memory("20Gi"),
 				}},
 			}}
@@ -59,11 +66,15 @@ func TestGetPodMetadata_DRAGPUShare(t *testing.T) {
 	}
 
 	for name, tt := range map[string]struct {
-		allocated                        bool
+		sharesEnabled                    bool
+		allocatedOn                      string
 		wantRequested, wantAllocatedGPUs string
 	}{
-		"pending":             {false, "250m", "0"},
-		"running, rounded up": {true, "500m", "500m"},
+		"pending, estimated from its node pool": {true, "", "250m", "0"},
+		"pending, shares disabled":              {false, "", "1", "0"},
+		"running, rounded up":                   {true, "node-a", "500m", "500m"},
+		"running, shares disabled since":        {false, "node-a", "500m", "500m"},
+		"running, device no longer published":   {true, "node-gone", "500m", "500m"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pod := &v1.Pod{
@@ -71,16 +82,22 @@ func TestGetPodMetadata_DRAGPUShare(t *testing.T) {
 				Spec:       v1.PodSpec{ResourceClaims: []v1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("claim")}}},
 				Status:     v1.PodStatus{Phase: v1.PodPending},
 			}
-			if tt.allocated {
-				pod.Spec.NodeName = "node-a"
+			if tt.allocatedOn != "" {
+				pod.Spec.NodeName = tt.allocatedOn
 				pod.Status.Phase = v1.PodRunning
 				pod.Status.Conditions = []v1.PodCondition{{Type: v1.PodScheduled, Status: v1.ConditionTrue}}
 			}
 			scheme := runtime.NewScheme()
 			require.NoError(t, clientgoscheme.AddToScheme(scheme))
-			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(slice.DeepCopy(), claim(tt.allocated)).Build()
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+				node("node-a"), slice("node-a", "40Gi"), node("node-b"), slice("node-b", "80Gi"), claim(tt.allocatedOn),
+			).Build()
 
-			podMetadata, err := GetPodMetadata(context.Background(), pod, kubeClient, "V1")
+			podMetadata, err := GetPodMetadata(context.Background(), pod, kubeClient, DRAConfig{
+				APIVersion:       "V1",
+				NodeSelector:     labels.SelectorFromSet(labels.Set{"pool": "node-a"}),
+				GPUSharesEnabled: tt.sharesEnabled,
+			})
 			require.NoError(t, err)
 			requested, allocated := podMetadata.RequestedResources[gpu], podMetadata.AllocatedResources[gpu]
 			assert.Equal(t, tt.wantRequested, requested.String())

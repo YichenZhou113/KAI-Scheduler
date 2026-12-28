@@ -6,6 +6,9 @@ package app
 import (
 	"flag"
 
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/kubernetes/pkg/features"
+
 	"github.com/kai-scheduler/api/constants"
 )
 
@@ -20,6 +23,8 @@ type Options struct {
 	LogLevel                     int
 	SchedulerName                string
 	EnablePodGroupWebhook        bool
+	NodePoolLabelKey             string
+	DRAGPUSharesEnabled          bool
 }
 
 func InitOptions(fs *flag.FlagSet) *Options {
@@ -49,6 +54,12 @@ func InitOptions(fs *flag.FlagSet) *Options {
 		"The name of the scheduler used to schedule pod groups")
 	fs.BoolVar(&options.EnablePodGroupWebhook, "enable-podgroup-webhook", true,
 		"Enable podgroup webhook")
+	fs.StringVar(&options.NodePoolLabelKey, "nodepool-label-key", constants.DefaultNodePoolLabelKey,
+		"The label key for node pools")
+	fs.BoolVar(&options.DRAGPUSharesEnabled, "dra-gpu-shares-enabled",
+		utilfeature.DefaultFeatureGate.Enabled(features.DRAConsumableCapacity),
+		"Whether the scheduler can allocate shares of DRA GPUs (its DRAConsumableCapacity feature gate). "+
+			"While it can't, pending claims for a share count as whole GPUs")
 
 	return options
 }

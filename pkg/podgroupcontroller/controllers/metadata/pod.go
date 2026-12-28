@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	resourcehelpers "k8s.io/component-helpers/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -22,8 +23,18 @@ type PodMetadata struct {
 	AllocatedResources v1.ResourceList
 }
 
+// DRAConfig describes how DRA is used in the cluster, and by the scheduler that places the pods.
+type DRAConfig struct {
+	// APIVersion is the version of the DRA API that the cluster serves, empty if it serves none.
+	APIVersion string
+	// NodeSelector selects the scheduler's nodes.
+	NodeSelector labels.Selector
+	// GPUSharesEnabled is whether the scheduler can allocate shares of GPUs.
+	GPUSharesEnabled bool
+}
+
 func GetPodMetadata(
-	ctx context.Context, pod *v1.Pod, kubeClient client.Client, draAPIVersion string,
+	ctx context.Context, pod *v1.Pod, kubeClient client.Client, draConfig DRAConfig,
 ) (*PodMetadata, error) {
 	var err error
 
@@ -36,14 +47,19 @@ func GetPodMetadata(
 		}, nil
 	}
 
-	draClaims, err := commonresources.FetchPodResourceClaims(ctx, pod, kubeClient, draAPIVersion)
+	draClaims, err := commonresources.FetchPodResourceClaims(ctx, pod, kubeClient, draConfig.APIVersion)
 	if err != nil {
 		return nil, err
 	}
 
-	gpuDeviceCapacities, err := commonresources.FetchGPUDeviceCapacities(ctx, draClaims, kubeClient, draAPIVersion)
+	gpuDeviceCapacities, err := commonresources.FetchGPUDeviceCapacities(
+		ctx, draClaims, kubeClient, draConfig.APIVersion, draConfig.NodeSelector, draConfig.GPUSharesEnabled)
 	if err != nil {
 		return nil, err
+	}
+	if unpublished := gpuDeviceCapacities.UnpublishedDevices(draClaims); len(unpublished) > 0 {
+		log.FromContext(ctx).Info("No ResourceSlice publishes the pod's GPU devices, estimating the size of its shares",
+			"pod", client.ObjectKeyFromObject(pod), "devices", unpublished)
 	}
 	draGPUs := commonresources.DRAGPUResourceList(draClaims, gpuDeviceCapacities)
 

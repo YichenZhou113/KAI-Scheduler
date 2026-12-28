@@ -50,7 +50,7 @@ func TestNewGPUDeviceCapacities_PendingEstimate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRAConsumableCapacity, tt.gate)
 			nodes := map[string]*node_info.NodeInfo{"node-a": {Name: "node-a"}}
-			capacities := newGPUDeviceCapacities(tt.slices, nodes)
+			capacities := newGPUDeviceCapacities(tt.slices, []*resourceapi.ResourceClaim{claim}, nodes)
 			assert.Same(t, capacities, nodes["node-a"].GPUDeviceCapacities)
 			got := resources.ExtractDRAGPUsFromClaims([]*resourceapi.ResourceClaim{claim}, capacities)
 			assert.InDelta(t, tt.want, got[gpu].GPUs(), 1e-9)

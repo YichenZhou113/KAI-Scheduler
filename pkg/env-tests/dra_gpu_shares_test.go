@@ -268,6 +268,34 @@ var _ = Describe("DRA claims for a share of a GPU", func() {
 		Expect(expectBound(ctx, "rest-0")).To(Equal(shared))
 	})
 
+	// The device of a share is only known after the session, so within it only the DRA allocator can tell
+	// that the GPU is no longer free for a claim that needs a whole one.
+	for _, order := range [][]string{{"10Gi", wholeGPU}, {wholeGPU, "10Gi"}} {
+		It(fmt.Sprintf("places only the first of two jobs on one GPU in a session, memory %q", order), func(ctx context.Context) {
+			queue := createQueue(ctx, "shares", 0, -1)
+			createNode(ctx, "share-node", 1, "40Gi")
+			submit(ctx, queue, "first", order[0])
+			time.Sleep(time.Second) // jobs are ordered by creation time, which has a precision of 1s
+			submit(ctx, queue, "second", order[1])
+			startScheduler(nil)
+
+			expectBound(ctx, "first-0")
+			expectNotBound(ctx, "second-0")
+		})
+	}
+
+	It("places a share and a whole GPU of a gang on different GPUs", func(ctx context.Context) {
+		queue := createQueue(ctx, "shares", 0, -1)
+		createNode(ctx, "one-gpu", 1, "40Gi")
+		startScheduler(nil)
+		submit(ctx, queue, "gang", "10Gi", wholeGPU)
+		expectNotBound(ctx, "gang-0")
+		expectNotBound(ctx, "gang-1")
+
+		createNode(ctx, "two-gpus", 2, "40Gi")
+		Expect(expectBound(ctx, "gang-0")).NotTo(Equal(expectBound(ctx, "gang-1")))
+	})
+
 	It("reclaims only the shares that a queue below its fair share needs", func(ctx context.Context) {
 		first, second := createQueue(ctx, "first", 0, -1), createQueue(ctx, "second", 0, -1)
 		starved := createQueue(ctx, "starved", 0.25, -1)

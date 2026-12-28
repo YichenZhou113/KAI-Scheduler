@@ -31,6 +31,8 @@ const (
 
 type Configs struct {
 	MaxConcurrentReconciles int
+	NodePoolLabelKey        string
+	DRAGPUSharesEnabled     bool
 }
 
 // PodGroupReconciler reconciles a Pod object

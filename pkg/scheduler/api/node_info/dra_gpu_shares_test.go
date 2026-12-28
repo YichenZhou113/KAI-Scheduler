@@ -36,7 +36,7 @@ func newShareableGPUNode(t *testing.T, gpus, gpuCount string, addPods, rmPods in
 			Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{"memory": {Value: resource.MustParse(gpus)}},
 		})
 	}
-	ni.GPUDeviceCapacities = resources.NewGPUDeviceCapacities([]*resourceapi.ResourceSlice{slice}, nil)
+	ni.GPUDeviceCapacities = resources.NewGPUDeviceCapacities([]*resourceapi.ResourceSlice{slice}, nil, true)
 	return ni, vectorMap
 }
 

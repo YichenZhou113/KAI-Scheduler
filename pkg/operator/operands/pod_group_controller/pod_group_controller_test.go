@@ -5,6 +5,7 @@ package pod_group_controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"golang.org/x/exp/maps"
@@ -22,6 +23,7 @@ import (
 	"github.com/kai-scheduler/api/kai/v1/common"
 
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -29,6 +31,7 @@ import (
 
 func TestPodGrouper(t *testing.T) {
 	RegisterFailHandler(Fail)
+	Expect(kaiv1.AddToScheme(scheme.Scheme)).To(Succeed())
 	RunSpecs(t, "PodGrouper operand Suite")
 }
 
@@ -58,8 +61,30 @@ var _ = Describe("PodGrouper", func() {
 				Expect(deployment.Name).To(Equal(defaultResourceName))
 				Expect(deployment.Spec.Template.Spec.Containers[0].Args).To(ContainElements(
 					"--qps", "20", "--burst", "100",
+					"--nodepool-label-key", constants.DefaultNodePoolLabelKey,
 				))
 			})
+
+			DescribeTable("should tell the controller whether a scheduler can allocate shares of DRA GPUs",
+				func(ctx context.Context, want string, shardFeatureGates ...string) {
+					for i, featureGates := range shardFeatureGates {
+						Expect(fakeKubeClient.Create(ctx, &kaiv1.SchedulingShard{
+							ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("shard-%d", i)},
+							Spec:       kaiv1.SchedulingShardSpec{Args: map[string]string{"feature-gates": featureGates}},
+						})).To(Succeed())
+					}
+					objects, err := pg.DesiredState(ctx, fakeKubeClient, kaiConfig)
+					Expect(err).NotTo(HaveOccurred())
+					deployment := *test_utils.FindTypeInObjects[*appsv1.Deployment](objects)
+					Expect(deployment.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--dra-gpu-shares-enabled=" + want))
+				},
+				Entry("no shards", "false"),
+				Entry("enabled", "true", "DRAConsumableCapacity=true"),
+				Entry("disabled", "false", "DRAConsumableCapacity=false"),
+				Entry("enabled with other feature gates", "true", "DRAPartitionableDevices=true,DRAConsumableCapacity=true"),
+				Entry("enabled in one of the shards", "true", "DRAConsumableCapacity=false", "DRAConsumableCapacity=true"),
+				Entry("invalid in one of the shards", "true", "NoSuchFeature=true", "DRAConsumableCapacity=true"),
+			)
 
 			It("the deployment should keep labels from existing deployment", func(ctx context.Context) {
 				objects, err := pg.DesiredState(ctx, fakeKubeClient, kaiConfig)
